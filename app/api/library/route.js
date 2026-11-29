@@ -1,7 +1,8 @@
-import { all } from '@/lib/db';
+import { all, cleanupEmpty } from '@/lib/db';
 import { getUser } from '@/lib/auth';
 export const dynamic = 'force-dynamic';
 export async function GET() {
+  await cleanupEmpty();
   const [artists, albums, tracks, me] = await Promise.all([
     all('SELECT id,name,image_id FROM artists ORDER BY name'),
     all('SELECT id,title,artist_id,genre,release_date,label,cover_id FROM albums ORDER BY id DESC'),

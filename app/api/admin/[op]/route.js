@@ -1,4 +1,4 @@
-import { db } from '@/lib/db';
+import { db, dropAlbum } from '@/lib/db';
 import { getUser } from '@/lib/auth';
 export const dynamic = 'force-dynamic';
 export async function POST(req, { params }) {
@@ -15,22 +15,19 @@ export async function POST(req, { params }) {
     }
     const b = await req.json();
     if (op === 'artist') return ok(await run('INSERT INTO artists(name,image_id) VALUES(?,?)', [b.name, b.image_id]));
-    if (op === 'album') return ok(await run('INSERT INTO albums(title,artist_id,genre,release_date,label,cover_id) VALUES(?,?,?,?,?,?)', [b.title, b.artist_id, b.genre, b.release_date, b.label, b.cover_id]));
+    if (op === 'album') return ok(await run('INSERT INTO albums(title,artist_id,genre,release_date,label,cover_id,created_at) VALUES(?,?,?,?,?,?,?)', [b.title, b.artist_id, b.genre, b.release_date, b.label, b.cover_id, Date.now()]));
     if (op === 'track') return ok(await run('INSERT INTO tracks(title,album_id,artist_id,duration,size,mime) VALUES(?,?,?,?,?,?)', [b.title, b.album_id, b.artist_id, b.duration, b.size, b.mime || 'audio/mpeg']));
     if (op === 'block') return ok(await run('UPDATE tracks SET blocked=? WHERE id=?', [b.blocked ? 1 : 0, b.id]));
-    if (op === 'delete') { await run('DELETE FROM chunks WHERE track_id=?', [b.id]); return ok(await run('DELETE FROM tracks WHERE id=?', [b.id])); }
-    if (op === 'rename') return ok(await run('UPDATE tracks SET title=? WHERE id=?', [String(b.title).trim().slice(0, 200), b.id]));
-    if (op === 'delalbum') {
-      const a = (await run('SELECT cover_id FROM albums WHERE id=?', [b.id])).rows[0];
-      const st = [
-        { sql: 'DELETE FROM chunks WHERE track_id IN (SELECT id FROM tracks WHERE album_id=?)', args: [b.id] },
-        { sql: 'DELETE FROM tracks WHERE album_id=?', args: [b.id] },
-        { sql: 'DELETE FROM albums WHERE id=?', args: [b.id] },
-      ];
-      if (a?.cover_id) st.push({ sql: 'DELETE FROM images WHERE id=?', args: [a.cover_id] });
-      await c.batch(st, 'write');
+    if (op === 'delete') {
+      const t = (await run('SELECT album_id FROM tracks WHERE id=?', [b.id])).rows[0];
+      await run('DELETE FROM chunks WHERE track_id=?', [b.id]);
+      await run('DELETE FROM tracks WHERE id=?', [b.id]);
+      // удалили последний трек - релиз удаляется целиком
+      if (t && !(await run('SELECT 1 FROM tracks WHERE album_id=?', [t.album_id])).rows.length) await dropAlbum(t.album_id);
       return ok();
     }
+    if (op === 'rename') return ok(await run('UPDATE tracks SET title=? WHERE id=?', [String(b.title).trim().slice(0, 200), b.id]));
+    if (op === 'delalbum') { await dropAlbum(b.id); return ok(); }
     return Response.json({ error: 'unknown op' }, { status: 400 });
   } catch (e) { return Response.json({ error: String(e.message || e) }, { status: 500 }); }
 }

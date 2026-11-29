@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useRef, useState, useCallback } from 'react';
 const CH = 512 * 1024;
-const BLOCK_MSG = 'Трек был заблокирован по требованиям Роскомнадзора, поэтому его нельзя скачать и прослушать)';
+const BLOCK_MSG = 'Трек был заблокирован по требованиям Роскомнадзора, поэтому его нельзя скачать и прослушать.';
 const api = (u, o) => fetch(u, o).then(r => r.json());
 const J = b => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) });
 const post = async (u, b) => {
@@ -90,13 +90,22 @@ function Admin({ d, load, A, coverOf, notify }) {
   const addRelease = () => run(async () => {
     const artist_id = +rf.artist_id;
     if (!artist_id || !rf.title.trim() || !rf.files.length) throw new Error('выбери артиста, название и файлы');
+    const n = rf.files.length, files = [];
+    for (let j = 0; j < n; j++) files.push(await prep(rf.files[j], setMsg));
     setMsg('Загружаю обложку...');
-    const { id: album_id } = await post('/api/admin/album', { title: rf.title.trim(), artist_id, genre: rf.genre, release_date: rf.release_date, label: rf.label, cover_id: await upImg(rf.cover) });
-    const n = rf.files.length;
-    for (let j = 0; j < n; j++) {
-      const f = await prep(rf.files[j], setMsg);
-      const { id } = await post('/api/admin/track', { title: rf.titles[j].trim() || clean(rf.files[j].name), album_id, artist_id, duration: await dur(f), size: f.size, mime: EXT[extOf(f.name)] });
-      for (let i = 0; i * CH < f.size; i++) { setMsg(`Трек ${j + 1}/${n}: ${Math.min(100, Math.round(((i + 1) * CH / f.size) * 100))}%`); await post(`/api/admin/chunk?track=${id}&i=${i}`, f.slice(i * CH, (i + 1) * CH)); }
+    const cover_id = await upImg(rf.cover);
+    let album_id;
+    try {
+      album_id = (await post('/api/admin/album', { title: rf.title.trim(), artist_id, genre: rf.genre, release_date: rf.release_date, label: rf.label, cover_id })).id;
+      for (let j = 0; j < n; j++) {
+        const f = files[j];
+        const { id } = await post('/api/admin/track', { title: rf.titles[j].trim() || clean(rf.files[j].name), album_id, artist_id, duration: await dur(f), size: f.size, mime: EXT[extOf(f.name)] });
+        for (let i = 0; i * CH < f.size; i++) { setMsg(`Трек ${j + 1}/${n}: ${Math.min(100, Math.round(((i + 1) * CH / f.size) * 100))}%`); await post(`/api/admin/chunk?track=${id}&i=${i}`, f.slice(i * CH, (i + 1) * CH)); }
+      }
+    } catch (e) {
+      // при ошибке откатываем: недогруженный релиз не остаётся в базе
+      if (album_id) await post('/api/admin/delalbum', { id: album_id }).catch(() => {});
+      throw e;
     }
     const t = rf.title.trim();
     setRf(emptyR); setK(k + 1); setMsg('');
@@ -159,6 +168,7 @@ export default function App() {
   const seek = e => { au.current.currentTime = +e.target.value; };
   const go = t => setV({ t });
   const admin = d.me?.role === 'admin';
+  const shown = admin ? d.albums : d.albums.filter(a => d.tracks.some(t => t.album_id === a.id));
 
   const tracks = list => list.map((t, i) => (
     <div key={t.id} className={'row' + (t.blocked ? ' off' : '') + (cur?.id === t.id ? ' on' : '')} onClick={() => play(t, list)}>
@@ -186,13 +196,13 @@ export default function App() {
   } else if (v.t === 'artist') {
     const a = A(v.id);
     main = a && <><div className="hero"><Cov id={a.image_id} s={200} r={100} /><h1>{a.name}</h1></div>
-      <h2>Релизы</h2>{albums(d.albums.filter(x => x.artist_id === v.id))}<h2>Треки</h2>{tracks(d.tracks.filter(t => t.artist_id === v.id))}</>;
+      <h2>Релизы</h2>{albums(shown.filter(x => x.artist_id === v.id))}<h2>Треки</h2>{tracks(d.tracks.filter(t => t.artist_id === v.id))}</>;
   } else if (v.t === 'search') {
     main = <><input autoFocus placeholder="Что ищем?" value={q} onChange={e => setQ(e.target.value)} />
       {ql && <><h2>Треки</h2>{tracks(d.tracks.filter(t => t.title.toLowerCase().includes(ql)))}
-        <h2>Альбомы</h2>{albums(d.albums.filter(a => a.title.toLowerCase().includes(ql)))}
+        <h2>Альбомы</h2>{albums(shown.filter(a => a.title.toLowerCase().includes(ql)))}
         <h2>Артисты</h2>{artists(d.artists.filter(a => a.name.toLowerCase().includes(ql)))}</>}</>;
-  } else main = <><h2>Новые релизы</h2>{albums(d.albums)}<h2>Артисты</h2>{artists(d.artists)}<h2>Все треки</h2>{tracks(d.tracks)}</>;
+  } else main = <><h2>Новые релизы</h2>{albums(shown)}<h2>Артисты</h2>{artists(d.artists)}<h2>Все треки</h2>{tracks(d.tracks)}</>;
 
   const items = [['home', 'home', 'Главная'], ['search', 'search', 'Поиск'], ...(admin ? [['admin', 'admin', 'Админка']] : []), ['me', 'user', d.me ? 'Профиль' : 'Войти']];
   const pct = cur ? (pos / (cur.duration || 1)) * 100 : 0;
