@@ -27,6 +27,7 @@ const I = {
   prev: [1, <><rect x="5" y="5" width="2.5" height="14" rx="1" /><path d="M19 5v14L9 12z" /></>],
   next: [1, <><rect x="16.5" y="5" width="2.5" height="14" rx="1" /><path d="M5 5v14l10-7z" /></>],
   block: [0, <><circle cx="12" cy="12" r="9" /><path d="m5.6 5.6 12.8 12.8" /></>],
+  check: [0, <path d="m5 12.5 4.5 4.5L19 7.5" />],
   close: [0, <path d="M6 6l12 12M18 6 6 18" />],
   down: [0, <path d="m6 9 6 6 6-6" />],
   note: [0, <><path d="M9 18V5l11-2v13" /><circle cx="6.5" cy="18" r="2.5" /><circle cx="17.5" cy="16" r="2.5" /></>],
@@ -44,49 +45,93 @@ function Login({ load, done }) {
     <p style={{ display: 'flex', gap: 8, marginTop: 8 }}><button onClick={() => go('login')}>Войти</button><button className="sec" onClick={() => go('register')}>Регистрация</button></p></div>;
 }
 
-function Admin({ d, load, A, coverOf }) {
+const EXT = { mp3: 'audio/mpeg', ogg: 'audio/ogg', m4a: 'audio/mp4', flac: 'audio/flac' };
+const extOf = n => ((n.match(/\.([^.]+)$/) || [])[1] || '').toLowerCase();
+const clean = n => n.replace(/\.[^.]+$/, '').replace(/_/g, ' ').trim();
+let ff;
+const loadFF = async () => {
+  if (ff) return ff;
+  if (!window.FFmpegWrapper) await new Promise((ok, no) => { const t = document.createElement('script'); t.src = '/ffmpeg/ffmpeg.js'; t.onload = ok; t.onerror = no; document.head.appendChild(t); });
+  const m = new window.FFmpegWrapper.FFmpeg();
+  await m.load({ coreURL: '/ffmpeg/ffmpeg-core.js', wasmURL: '/ffmpeg/ffmpeg-core.wasm' });
+  return (ff = m);
+};
+// mp3, ogg, m4a, flac загружаются как есть, всё остальное (mp4, wav, webm...) конвертируется в flac
+const prep = async (f, say) => {
+  if (EXT[extOf(f.name)]) return f;
+  say(`Конвертирую в FLAC: ${f.name}`);
+  try {
+    const m = await loadFF();
+    await m.writeFile('in', new Uint8Array(await f.arrayBuffer()));
+    if ((await m.exec(['-i', 'in', '-vn', '-c:a', 'flac', 'out.flac'])) !== 0) throw 0;
+    const data = await m.readFile('out.flac');
+    await m.deleteFile('in'); await m.deleteFile('out.flac');
+    return new File([data], clean(f.name) + '.flac', { type: 'audio/flac' });
+  } catch { throw new Error(`не удалось конвертировать ${f.name}`); }
+};
+
+function Admin({ d, load, A, coverOf, notify }) {
   const [msg, setMsg] = useState('');
-  const [af, setAf] = useState({ name: '', file: null });
-  const empty = { title: '', artist_id: '', genre: '', release_date: '', label: '', cover: null, files: [] };
-  const [rf, setRf] = useState(empty);
-  const run = async fn => { try { await fn(); await load(); } catch (e) { setMsg('Ошибка: ' + e.message); } };
+  const [busy, setBusy] = useState(false);
+  const [k, setK] = useState(0);
+  const emptyA = { name: '', file: null };
+  const emptyR = { title: '', artist_id: '', genre: '', release_date: '', label: '', cover: null, files: [], titles: [] };
+  const [af, setAf] = useState(emptyA);
+  const [rf, setRf] = useState(emptyR);
+  const run = async fn => { setBusy(true); try { await fn(); await load(); } catch (e) { setMsg(''); notify('Ошибка: ' + e.message, false); } setBusy(false); };
   const addArtist = () => run(async () => {
-    if (!af.name) throw new Error('Введи имя артиста');
+    const name = af.name.trim();
+    if (!name) throw new Error('введи имя артиста');
     setMsg('Создаю артиста...');
-    await post('/api/admin/artist', { name: af.name, image_id: await upImg(af.file) });
-    setAf({ name: '', file: null }); setMsg('Артист создан');
+    await post('/api/admin/artist', { name, image_id: await upImg(af.file) });
+    setAf(emptyA); setK(k + 1); setMsg('');
+    notify(`Артист «${name}» успешно создан`, true);
   });
   const addRelease = () => run(async () => {
     const artist_id = +rf.artist_id;
-    if (!artist_id || !rf.title || !rf.files.length) throw new Error('Выбери артиста, название и файлы');
+    if (!artist_id || !rf.title.trim() || !rf.files.length) throw new Error('выбери артиста, название и файлы');
     setMsg('Загружаю обложку...');
-    const { id: album_id } = await post('/api/admin/album', { title: rf.title, artist_id, genre: rf.genre, release_date: rf.release_date, label: rf.label, cover_id: await upImg(rf.cover) });
-    const files = [...rf.files];
-    for (const [n, f] of files.entries()) {
-      const { id } = await post('/api/admin/track', { title: f.name.replace(/\.[^.]+$/, ''), album_id, artist_id, duration: await dur(f), size: f.size, mime: f.type || 'audio/mpeg' });
-      for (let i = 0; i * CH < f.size; i++) { setMsg(`Трек ${n + 1}/${files.length}: ${Math.min(100, Math.round(((i + 1) * CH / f.size) * 100))}%`); await post(`/api/admin/chunk?track=${id}&i=${i}`, f.slice(i * CH, (i + 1) * CH)); }
+    const { id: album_id } = await post('/api/admin/album', { title: rf.title.trim(), artist_id, genre: rf.genre, release_date: rf.release_date, label: rf.label, cover_id: await upImg(rf.cover) });
+    const n = rf.files.length;
+    for (let j = 0; j < n; j++) {
+      const f = await prep(rf.files[j], setMsg);
+      const { id } = await post('/api/admin/track', { title: rf.titles[j].trim() || clean(rf.files[j].name), album_id, artist_id, duration: await dur(f), size: f.size, mime: EXT[extOf(f.name)] });
+      for (let i = 0; i * CH < f.size; i++) { setMsg(`Трек ${j + 1}/${n}: ${Math.min(100, Math.round(((i + 1) * CH / f.size) * 100))}%`); await post(`/api/admin/chunk?track=${id}&i=${i}`, f.slice(i * CH, (i + 1) * CH)); }
     }
-    setRf(empty); setMsg('Релиз загружен');
+    const t = rf.title.trim();
+    setRf(emptyR); setK(k + 1); setMsg('');
+    notify(`Релиз «${t}» успешно создан, треков: ${n}`, true);
   });
+  const pick = e => { const files = [...e.target.files]; setRf({ ...rf, files, titles: files.map(f => clean(f.name)) }); };
   return <div><h1>Админ-панель</h1>{msg && <p style={{ color: '#1db954', margin: '8px 0' }}>{msg}</p>}
     <div className="box"><h2>1. Новый артист</h2>
       <input placeholder="Имя артиста" value={af.name} onChange={e => setAf({ ...af, name: e.target.value })} />
-      <small>Аватарка</small><input type="file" accept="image/*" onChange={e => setAf({ ...af, file: e.target.files[0] })} />
-      <button onClick={addArtist}>Создать</button></div>
+      <small>Аватарка</small><input key={'a' + k} type="file" accept="image/*" onChange={e => setAf({ ...af, file: e.target.files[0] })} />
+      <button disabled={busy} onClick={addArtist}>Создать</button></div>
     <div className="box"><h2>2. Новый релиз</h2>
       <select value={rf.artist_id} onChange={e => setRf({ ...rf, artist_id: e.target.value })}><option value="">Артист...</option>{d.artists.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}</select>
       <input placeholder="Название альбома или сингла" value={rf.title} onChange={e => setRf({ ...rf, title: e.target.value })} />
       <input placeholder="Жанр" value={rf.genre} onChange={e => setRf({ ...rf, genre: e.target.value })} />
       <input type="date" value={rf.release_date} onChange={e => setRf({ ...rf, release_date: e.target.value })} />
       <input placeholder="Лейбл" value={rf.label} onChange={e => setRf({ ...rf, label: e.target.value })} />
-      <small>Обложка</small><input type="file" accept="image/*" onChange={e => setRf({ ...rf, cover: e.target.files[0] })} />
-      <small>Треки (mp3, m4a, ogg)</small><input type="file" accept="audio/*" multiple onChange={e => setRf({ ...rf, files: e.target.files })} />
-      <button onClick={addRelease}>Загрузить</button></div>
-    <h2>Модерация треков</h2>
-    {d.tracks.map(t => <div key={t.id} className={'row adm' + (t.blocked ? ' off' : '')}>
-      <Cov id={coverOf(t)} gray={t.blocked} /><div className="g"><b>{t.title}</b><small>{A(t.artist_id)?.name}</small></div>
-      <button className={t.blocked ? '' : 'red'} onClick={() => run(() => post('/api/admin/block', { id: t.id, blocked: !t.blocked }))}><Ic n="block" s={16} />{t.blocked ? 'Разблокировать' : 'Заблокировать'}</button>
-      <button className="sec" aria-label="Удалить" onClick={() => confirm('Удалить трек?') && run(() => post('/api/admin/delete', { id: t.id }))}><Ic n="close" s={16} /></button></div>)}
+      <small>Обложка</small><input key={'c' + k} type="file" accept="image/*" onChange={e => setRf({ ...rf, cover: e.target.files[0] })} />
+      <small>Треки: mp3, ogg, m4a, flac. Остальные форматы (mp4, wav и др.) сконвертируются в flac</small>
+      <input key={'f' + k} type="file" accept="audio/*,video/*,.flac,.m4a,.ogg,.mp3" multiple onChange={pick} />
+      {rf.titles.length > 0 && <><small>Названия треков (можно изменить)</small>
+        {rf.titles.map((t, i) => <input key={i} value={t} onChange={e => setRf({ ...rf, titles: rf.titles.map((x, j) => j === i ? e.target.value : x) })} />)}</>}
+      <button disabled={busy} style={{ marginTop: 8 }} onClick={addRelease}>Загрузить</button></div>
+    {d.albums.length > 0 && <><h2>Модерация треков</h2>
+      {d.albums.map(a => <div key={a.id} className="box" style={{ maxWidth: 'none' }}>
+        <div className="row adm" style={{ padding: 0, cursor: 'default' }}><Cov id={a.cover_id} s={56} r={6} /><div className="g"><b>{a.title}</b><small>{A(a.artist_id)?.name}</small></div>
+          <button className="red" disabled={busy} onClick={() => confirm(`Удалить релиз «${a.title}» вместе со всеми треками?`) && run(async () => { await post('/api/admin/delalbum', { id: a.id }); notify(`Релиз «${a.title}» полностью удалён`, true); })}><Ic n="close" s={16} />Удалить релиз</button></div>
+        {d.tracks.filter(t => t.album_id === a.id).map(t => <div key={t.id + t.title} className={'trk' + (t.blocked ? ' off' : '')}>
+          <Cov id={coverOf(t)} gray={t.blocked} />
+          <input className="g" defaultValue={t.title} aria-label="Название трека" onBlur={e => { const v = e.target.value.trim(); if (v && v !== t.title) run(async () => { await post('/api/admin/rename', { id: t.id, title: v }); notify('Название сохранено', true); }); else e.target.value = t.title; }} />
+          <div className="acts">
+            <button className={t.blocked ? '' : 'red'} disabled={busy} onClick={() => run(() => post('/api/admin/block', { id: t.id, blocked: !t.blocked }))}><Ic n="block" s={16} />{t.blocked ? 'Разблокировать' : 'Заблокировать'}</button>
+            <button className="sec" disabled={busy} aria-label="Удалить трек" onClick={() => confirm('Удалить трек?') && run(() => post('/api/admin/delete', { id: t.id }))}><Ic n="close" s={16} /></button></div>
+        </div>)}
+      </div>)}</>}
   </div>;
 }
 
@@ -99,14 +144,16 @@ export default function App() {
   const [playing, setPlaying] = useState(false);
   const [pos, setPos] = useState(0);
   const [full, setFull] = useState(false);
-  const [toast, setToast] = useState('');
+  const [toast, setToast] = useState(null);
+  const notify = (t, ok) => setToast({ t, ok });
+  useEffect(() => { if (!toast) return; const x = setTimeout(() => setToast(null), 5000); return () => clearTimeout(x); }, [toast]);
   const au = useRef();
   const load = useCallback(() => api('/api/library').then(setD), []);
   useEffect(() => { load(); }, [load]);
   useEffect(() => { if (cur && au.current) { au.current.src = `/api/stream/${cur.id}`; au.current.play().catch(() => {}); } }, [cur]);
   const A = id => d.artists.find(x => x.id === id), B = id => d.albums.find(x => x.id === id);
   const coverOf = t => B(t.album_id)?.cover_id;
-  const play = (t, list) => { if (t.blocked) return setToast(BLOCK_MSG); setQueue(list.filter(x => !x.blocked)); setCur(t); };
+  const play = (t, list) => { if (t.blocked) return notify(BLOCK_MSG, false); setQueue(list.filter(x => !x.blocked)); setCur(t); };
   const step = n => { const t = queue[queue.findIndex(x => x.id === cur?.id) + n]; if (t) setCur(t); };
   const toggle = () => { const a = au.current; if (cur) a.paused ? a.play() : a.pause(); };
   const seek = e => { au.current.currentTime = +e.target.value; };
@@ -131,7 +178,7 @@ export default function App() {
     ? <div className="box"><h2>{d.me.name}</h2><small>{admin ? 'Администратор' : 'Слушатель'}</small>
       <p style={{ marginTop: 12 }}><button className="sec" onClick={async () => { await api('/api/auth', J({ action: 'logout' })); go('home'); load(); }}>Выйти</button></p></div>
     : <Login load={load} done={() => go('home')} />;
-  else if (v.t === 'admin' && admin) main = <Admin d={d} load={load} A={A} coverOf={coverOf} />;
+  else if (v.t === 'admin' && admin) main = <Admin d={d} load={load} A={A} coverOf={coverOf} notify={notify} />;
   else if (v.t === 'album') {
     const a = B(v.id);
     main = a && <><div className="hero"><Cov id={a.cover_id} s={200} r={8} /><div><small>АЛЬБОМ</small><h1>{a.title}</h1>
@@ -154,7 +201,7 @@ export default function App() {
     <button className="ib sec" onClick={() => step(1)} aria-label="Вперёд"><Ic n="next" s={big ? 28 : 22} /></button></div>;
 
   return <>
-    {toast && <div className="toast" onClick={() => setToast('')}><Ic n="block" />{toast}</div>}
+    {toast && <div className={'toast' + (toast.ok ? ' ok' : '')} onClick={() => setToast(null)}><Ic n={toast.ok ? 'check' : 'block'} />{toast.t}</div>}
     <div className="app">
       <aside className="side"><div className="logo"><Ic n="logo" s={32} />tscloud</div>
         {items.map(([t, ic, l]) => <div key={t} className={'nav' + (v.t === t ? ' on' : '')} onClick={() => go(t)}><Ic n={ic} />{l}</div>)}

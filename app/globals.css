@@ -60,3 +60,8 @@ small{color:#b3b3b3}
   .row{padding:10px 4px}.row .n{display:none}
   .box{max-width:none}
 }
+.toast.ok{background:#1db954;color:#000;font-weight:600}
+button:disabled{opacity:.5;pointer-events:none}
+.trk{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:10px 0;border-top:1px solid #262626;margin-top:10px}
+.trk .g{margin:0}.trk .acts{display:flex;gap:8px;width:100%}
+.trk.off input{color:#777}
