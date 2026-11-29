@@ -1,0 +1,22 @@
+name: unpack
+on:
+  workflow_dispatch:
+  push:
+    paths: ['tscloud.zip']
+permissions:
+  contents: write
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          [ -f tscloud.zip ] || exit 0
+          unzip -q tscloud.zip
+          cp -r tscloud/. .
+          rm -rf tscloud tscloud.zip
+          git config user.name bot
+          git config user.email bot@users.noreply.github.com
+          git add -A
+          git commit -m "unpack"
+          git push
