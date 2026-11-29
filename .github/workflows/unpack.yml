@@ -2,7 +2,7 @@ name: unpack
 on:
   workflow_dispatch:
   push:
-    paths: ['tscloud.zip']
+    paths: ['**.zip']
 permissions:
   contents: write
 jobs:
@@ -10,13 +10,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: |
-          [ -f tscloud.zip ] || exit 0
-          unzip -q tscloud.zip
-          cp -r tscloud/. .
-          rm -rf tscloud tscloud.zip
-          git config user.name bot
-          git config user.email bot@users.noreply.github.com
+      - name: Распаковать архив поверх проекта
+        run: |
+          shopt -s nullglob dotglob
+          ZIP=$(ls -t *.zip 2>/dev/null | head -n 1)
+          if [ -z "$ZIP" ]; then echo "zip не найден"; exit 0; fi
+          rm -rf /tmp/new && mkdir /tmp/new
+          unzip -q "$ZIP" -d /tmp/new
+          SRC=/tmp/new
+          [ -d /tmp/new/tscloud ] && SRC=/tmp/new/tscloud
+          rm -rf app lib
+          cp -r "$SRC"/. .
+          rm -f "$ZIP"
+          git config user.name "unpack-bot"
+          git config user.email "bot@users.noreply.github.com"
           git add -A
-          git commit -m "unpack"
-          git push
+          git diff --cached --quiet && echo "нет изменений" || (git commit -m "Обновление из архива" && git push)
